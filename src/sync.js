@@ -7,9 +7,10 @@
 	var sync = {};
 
 	/** Injected into the Math Academy page: has anything been completed since the last export? One small request. */
-	sync.check = async function (since) {
+	sync.check = async function (since, clientVersion) {
 		var api = globalThis.__makgApi;
-		var batch = await api.fetchBatch(api.urlFor(new Date()));
+		if (clientVersion != null && api.setClientVersion) api.setClientVersion(clientVersion);
+		var batch = api.extractTasks(await api.fetchBatch(api.urlFor(new Date())));
 		if (!Array.isArray(batch) || !batch.length || !Object.keys(batch[0]).length)
 			return { newest: null, newer: 0, more: false };
 		var times = batch
@@ -31,9 +32,10 @@
 	 * export), merges them into the last export, remembers the result and downloads one JSON file. With a student id it
 	 * also reads each course's knowledge graph (one request per course) for Math Academy's own memory numbers.
 	 */
-	sync.collect = async function (full, studentId) {
+	sync.collect = async function (full, studentId, clientVersion) {
 		var minimise = globalThis.__makgMinimise;
 		var api = globalThis.__makgApi;
+		if (clientVersion != null && api.setClientVersion) api.setClientVersion(clientVersion);
 		var stored = (await chrome.storage.local.get('makgExport')).makgExport;
 		var prior = !full && stored && Array.isArray(stored.tasks) ? stored : null;
 		var since = prior ? prior.newest : null;
@@ -57,7 +59,7 @@
 		{
 			while (url && url !== lastUrl) {
 				lastUrl = url;
-				var batch = await api.fetchBatch(url);
+				var batch = api.extractTasks(await api.fetchBatch(url));
 				if (!Array.isArray(batch) || batch.length === 0 || Object.keys(batch[0]).length === 0) break;
 				batch.forEach(function (t) {
 					var m = minimise(t);

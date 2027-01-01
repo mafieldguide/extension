@@ -249,3 +249,187 @@ test('with a student number each course is asked once and only the memory number
 	);
 	assert.ok(!JSON.stringify(file.topics).includes('Secret'), 'no topic names or other fields');
 });
+
+test('handles enveloped API responses, X-Client-API-Version, 426 recovery and in-body session expiry', async () => {
+	const origFetch = g.fetch;
+	const origSetTimeout = g.setTimeout;
+	const seenHeaders: Record<string, string>[] = [];
+	g.setTimeout = (fn: () => void) => {
+		fn();
+		return 0;
+	};
+	try {
+		// 1. Enveloped responses with HTTP 426 until X-Client-API-Version: 3 is sent
+		g.__makgApi.setClientVersion(null);
+		g.fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+			if (url.endsWith('/api/client-version')) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({ result: true, error: null, data: { clientAPIVersion: 3 } }),
+				};
+			}
+			const headers = (init && init.headers) || {};
+			seenHeaders.push(headers);
+			if (headers['X-Client-API-Version'] !== '3') {
+				return {
+					ok: false,
+					status: 426,
+					json: async () => ({ result: false, code: 'CLIENT_VERSION_OUTDATED', data: null }),
+				};
+			}
+			if (url.includes('/knowledge-graph')) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({
+						result: true,
+						error: null,
+						data: {
+							topics: {
+								1: { id: 1, name: 'Topic 1', repetition: 2, halfLife: 50, prerequisites: [] },
+							},
+						},
+					}),
+				};
+			}
+			const when = Date.parse(
+				decodeURIComponent(url.split('/api/previous-tasks/')[1]).replace(/ \(.*\)$/, ''),
+			);
+			const visible = ALL.filter((t) => Date.parse(t.completed) <= when);
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ result: true, error: null, data: { tasks: visible.slice(0, PAGE) } }),
+			};
+		};
+
+		const r = await sync.collect(false, 4321);
+		assert.equal(r.count, 20);
+		assert.equal(r.memory, 'ok');
+		assert.equal(r.topics, 1);
+		assert.ok(seenHeaders.every((h) => h['X-Requested-With'] === 'fetch'));
+		assert.ok(seenHeaders.some((h) => h['X-Client-API-Version'] === '3'));
+
+		// 2. Page-provided clientVersion sends X-Client-API-Version immediately with no 426
+		seenHeaders.length = 0;
+		g.__makgApi.setClientVersion(null);
+		const check = await (sync.check as (s: string | null, v?: number) => Promise<{ newest: string | null }>)(
+			null,
+			3,
+		);
+		assert.equal(check.newest, ALL[0].completed);
+		assert.equal(seenHeaders.length, 1);
+		assert.equal(seenHeaders[0]['X-Client-API-Version'], '3');
+
+		// 3. Explicit { result: false } envelope mid-pagination throws instead of saving a truncated export
+		let pageNum = 0;
+		g.fetch = async () => {
+			pageNum++;
+			if (pageNum === 1) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({ result: true, error: null, data: { tasks: ALL.slice(0, PAGE) } }),
+				};
+			}
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ result: false, error: 'Temporary server error', data: null }),
+			};
+		};
+		store = {};
+		downloads = [];
+		await assert.rejects(() => sync.collect(false), /Temporary server error/);
+		assert.equal(downloads.length, 0, 'failed mid-export does not download a truncated file');
+		assert.equal(store.makgExport, undefined, 'failed mid-export does not overwrite storage');
+
+		// 4. 426 on the 4th attempt (after 3 transient 500s) still refreshes and succeeds
+		let callCount = 0;
+		g.__makgApi.setClientVersion(null);
+		g.fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+			if (url.endsWith('/api/client-version')) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({ result: true, error: null, data: { clientAPIVersion: 3 } }),
+				};
+			}
+			callCount++;
+			if (callCount <= 3) return { ok: false, status: 500, json: async () => ({}) };
+			if ((init && init.headers && init.headers['X-Client-API-Version']) !== '3') {
+				return {
+					ok: false,
+					status: 426,
+					json: async () => ({ result: false, code: 'CLIENT_VERSION_OUTDATED' }),
+				};
+			}
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ result: true, error: null, data: { tasks: ALL.slice(0, PAGE) } }),
+			};
+		};
+		const recovered = await sync.check(null);
+		assert.equal(recovered.newest, ALL[0].completed);
+
+		// 5. 426 followed by session-expired /api/client-version propagates signed-out
+		g.__makgApi.setClientVersion(null);
+		g.fetch = async (url: string) => {
+			if (url.endsWith('/api/client-version')) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({ result: false, code: 'SESSION_EXPIRED', sessionExpired: true }),
+				};
+			}
+			return {
+				ok: false,
+				status: 426,
+				json: async () => ({ result: false, code: 'CLIENT_VERSION_OUTDATED' }),
+			};
+		};
+		await assert.rejects(() => sync.check(null), /signed-out/);
+
+		// 6. Repeated 426 after version refresh fails fast with HTTP 426
+		let attempts426 = 0;
+		g.__makgApi.setClientVersion(null);
+		g.fetch = async (url: string) => {
+			if (url.endsWith('/api/client-version')) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({ result: true, error: null, data: { clientAPIVersion: 3 } }),
+				};
+			}
+			attempts426++;
+			return {
+				ok: false,
+				status: 426,
+				json: async () => ({ result: false, code: 'CLIENT_VERSION_OUTDATED' }),
+			};
+		};
+		await assert.rejects(() => sync.check(null), /HTTP 426/);
+		assert.equal(attempts426, 2);
+
+		// 7. HTTP 200 with either sessionExpired: true or code: 'SESSION_EXPIRED' surfaces as signed-out
+		g.fetch = async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({ result: false, sessionExpired: true }),
+		});
+		await assert.rejects(() => sync.check(null), /signed-out/);
+
+		g.fetch = async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({ result: false, code: 'SESSION_EXPIRED' }),
+		});
+		await assert.rejects(() => sync.check(null), /signed-out/);
+	} finally {
+		g.fetch = origFetch;
+		g.setTimeout = origSetTimeout;
+		g.__makgApi.setClientVersion(null);
+	}
+});

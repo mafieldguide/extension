@@ -37,12 +37,25 @@ async function look(tabId, url) {
 			target: { tabId: tabId },
 			files: ['minimise.js', 'api.js', 'sync.js'],
 		});
+		var clientVersion = null;
+		try {
+			var verOut = await chrome.scripting.executeScript({
+				target: { tabId: tabId },
+				world: 'MAIN',
+				func: function () {
+					return window.APIClient && window.APIClient.CLIENT_API_VERSION != null
+						? window.APIClient.CLIENT_API_VERSION
+						: null;
+				},
+			});
+			clientVersion = verOut && verOut[0] && verOut[0].result;
+		} catch (e) {}
 		var out = await chrome.scripting.executeScript({
 			target: { tabId: tabId },
-			func: function (since) {
-				return globalThis.__makgSync.check(since);
+			func: function (since, ver) {
+				return globalThis.__makgSync.check(since, ver);
 			},
-			args: [last.newest],
+			args: [last.newest, clientVersion],
 		});
 		var r = out && out[0] && out[0].result;
 		if (r && r.newest) setBadge(r.newer, r.more);

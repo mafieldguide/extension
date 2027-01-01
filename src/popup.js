@@ -50,6 +50,38 @@ async function readLast() {
 function describeLast() {
 	return plural(last.count, 'task') + ', exported ' + ago(last.at) + ', up to ' + day(last.newest);
 }
+function unwrap(out) {
+	var frame = out && out[0];
+	if (frame && frame.error) {
+		throw frame.error instanceof Error ? frame.error : new Error(String(frame.error.message || frame.error));
+	}
+	return frame && frame.result;
+}
+async function readPageInfo(tabId) {
+	try {
+		var who = await chrome.scripting.executeScript({
+			target: { tabId: tabId },
+			world: 'MAIN',
+			func: function () {
+				var sid = null;
+				var ver = null;
+				try {
+					sid = typeof window.studentId === 'number' ? window.studentId : Number(window.studentId) || null;
+				} catch (e) {}
+				try {
+					ver =
+						window.APIClient && window.APIClient.CLIENT_API_VERSION != null
+							? window.APIClient.CLIENT_API_VERSION
+							: null;
+				} catch (e) {}
+				return { studentId: sid, clientVersion: ver };
+			},
+		});
+		return (who && who[0] && who[0].result) || { studentId: null, clientVersion: null };
+	} catch (e) {
+		return { studentId: null, clientVersion: null };
+	}
+}
 
 /** Says whether the last export is current. Only possible with a Math Academy tab open, where one small request can look. */
 try {
@@ -75,14 +107,15 @@ async function refreshState() {
 			target: { tabId: tab.id },
 			files: ['minimise.js', 'api.js', 'sync.js'],
 		});
+		var page = await readPageInfo(tab.id);
 		var out = await chrome.scripting.executeScript({
 			target: { tabId: tab.id },
-			func: function (since) {
-				return globalThis.__makgSync.check(since);
+			func: function (since, clientVersion) {
+				return globalThis.__makgSync.check(since, clientVersion);
 			},
-			args: [last.newest],
+			args: [last.newest, page.clientVersion],
 		});
-		var r = out && out[0] && out[0].result;
+		var r = unwrap(out);
 		if (!r || !r.newest) return setState('Last export: ' + describeLast() + '.', 'info');
 		try {
 			chrome.runtime.sendMessage({ type: 'makg-badge', newer: r.newer, more: r.more }).catch(function () {});
@@ -150,26 +183,16 @@ async function run(full) {
 			target: { tabId: tab.id },
 			files: ['minimise.js', 'api.js', 'sync.js'],
 		});
-		// The page's own student number, read from the page itself (extension scripts cannot see page variables)
-		var student = null;
-		try {
-			var who = await chrome.scripting.executeScript({
-				target: { tabId: tab.id },
-				world: 'MAIN',
-				func: function () {
-					return typeof window.studentId === 'number' ? window.studentId : Number(window.studentId) || null;
-				},
-			});
-			student = who && who[0] && who[0].result;
-		} catch (e) {}
+		// The page's own student number and API version, read from the page itself (extension scripts cannot see page variables)
+		var page = await readPageInfo(tab.id);
 		var out = await chrome.scripting.executeScript({
 			target: { tabId: tab.id },
-			func: function (full, studentId) {
-				return globalThis.__makgSync.collect(full, studentId);
+			func: function (full, studentId, clientVersion) {
+				return globalThis.__makgSync.collect(full, studentId, clientVersion);
 			},
-			args: [!!full, student || null],
+			args: [!!full, page.studentId || null, page.clientVersion],
 		});
-		var result = out && out[0] && out[0].result;
+		var result = unwrap(out);
 		if (!result || !result.count) {
 			say('No completed tasks came back. Make sure you are signed in, then try again.', 'error');
 		} else {

@@ -41,7 +41,7 @@
 	}
 	/** One course's knowledge-graph response, reduced to the practised topics: [{ id, halfLife, repetition }]. */
 	function minimiseTopics(response) {
-		var topics = response && response.topics;
+		var topics = response && (response.topics || (response.data && response.data.topics));
 		if (!topics || typeof topics !== 'object') return [];
 		var out = [];
 		Object.keys(topics).forEach(function (key) {
@@ -58,7 +58,7 @@
 	 * the structure of the course is kept, nothing about how you are doing in it.
 	 */
 	function courseTopics(response) {
-		var topics = response && response.topics;
+		var topics = response && (response.topics || (response.data && response.data.topics));
 		if (!topics || typeof topics !== 'object') return [];
 		var out = [];
 		Object.keys(topics).forEach(function (key) {

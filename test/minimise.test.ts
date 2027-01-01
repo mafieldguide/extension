@@ -88,6 +88,23 @@ test('a course keeps its whole topic list, practised or not, as id, name and pre
 		[1, 'A', [2, 3]],
 		[2, null, []],
 	]);
+	assert.deepEqual(list({ result: true, error: null, data: { topics } }), [
+		[1, 'A', [2, 3]],
+		[2, null, []],
+	]);
 	assert.deepEqual(list(null), []);
 	assert.deepEqual(list({ topics: 'nope' }), []);
+});
+
+test('minimise.topics reads topics from both top-level and data-enveloped responses', () => {
+	const topicsFn = (globalThis as unknown as { __makgMinimise: { topics: (r: unknown) => unknown } })
+		.__makgMinimise.topics;
+	const topics = {
+		1: { id: 1, name: 'A', repetition: 3, halfLife: 10.6 },
+		2: { id: 2, name: 'B', repetition: 0, halfLife: 0 },
+	};
+	assert.deepEqual(topicsFn({ result: true, topics }), [{ id: 1, halfLife: 11, repetition: 3 }]);
+	assert.deepEqual(topicsFn({ result: true, error: null, data: { topics } }), [
+		{ id: 1, halfLife: 11, repetition: 3 },
+	]);
 });
